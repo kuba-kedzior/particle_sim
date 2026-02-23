@@ -1,10 +1,17 @@
+use std::collections::VecDeque;
+
 use true_rand::RngExt;
 use macroquad::prelude::*;
-const NUM_PARTICLE_TYPES: usize = 5;
+const NUM_PARTICLE_TYPES: usize = 3;
 
 struct Vector2 {
     x: f32,
     y: f32,
+}
+impl Vector2 {
+    fn length(&self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
 }
 struct ParticleClass{
     color: Color,
@@ -58,6 +65,12 @@ fn draw_circle(buffer: &mut [u8], x: f32, y: f32, radius: f32, color: Color, wid
         }
     }
 }
+fn reverse_lerp(a: f32, b: f32, t: &f32) -> f32 {
+    if a == b {
+        return 0.0;
+    }
+    (t - a) / (b - a)
+}
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut particle_type_lookup =vec![];
@@ -66,23 +79,66 @@ async fn main() {
     for i in 0..NUM_PARTICLE_TYPES {
         particle_type_lookup.push(ParticleClass {
             color: colors[i],
-            size: 2.0,
-            attraction_weights: [0.4; NUM_PARTICLE_TYPES],
-            repulsion_weights: [5.0; NUM_PARTICLE_TYPES],
+            size: 5.0,
+            attraction_weights: [1.0; NUM_PARTICLE_TYPES],
+            repulsion_weights: [60.0; NUM_PARTICLE_TYPES],
         });
     }
-    for i in 0..NUM_PARTICLE_TYPES {
-        for j in 0..NUM_PARTICLE_TYPES {
-            if i != j {
-                println!("{}", rng.random_range(-0.4..=0.4));
-                particle_type_lookup[i].attraction_weights[j] = rng.random_range(-0.4..=0.4);
+    let mut sum = 0.5;//non zero value to enter loop
+    while sum > 0.04{
+        sum = 0.0;
+        let i = rng.random_range(0..NUM_PARTICLE_TYPES);
+        let j = rng.random_range(0..NUM_PARTICLE_TYPES);
+        if i!= j &&
+            (particle_type_lookup[i].attraction_weights[j] > 0.04 || 
+            particle_type_lookup[i].attraction_weights[j] < -0.04 
+            || rng.random_bool(0.1)){
+                // try to keep weights at zero close to zero, but allow some randomness
+                particle_type_lookup[i].attraction_weights[j] -= 0.1;
+                particle_type_lookup[j].attraction_weights[i] += 0.05;
+            
+        }
+        let i = rng.random_range(0..NUM_PARTICLE_TYPES);
+        let j = rng.random_range(0..NUM_PARTICLE_TYPES);
+        let k = rng.random_range(0..NUM_PARTICLE_TYPES);
+        if i!= j &&
+            particle_type_lookup[i].attraction_weights[j] > 0.04 && particle_type_lookup[i].attraction_weights[k] < -0.04{
+
+            particle_type_lookup[i].attraction_weights[j] += 0.1;
+            particle_type_lookup[i].attraction_weights[k] -= 0.1;
+        }
+        let i = rng.random_range(0..NUM_PARTICLE_TYPES);
+        let j = rng.random_range(0..NUM_PARTICLE_TYPES);
+        let k = rng.random_range(0..NUM_PARTICLE_TYPES);
+        if i!= j &&
+            particle_type_lookup[i].attraction_weights[j] > 0.04 && particle_type_lookup[k].attraction_weights[j] < -0.04{
+
+            particle_type_lookup[i].attraction_weights[j] += 0.1;
+            particle_type_lookup[k].attraction_weights[j] -= 0.1;
+        }
+        for i in 0..NUM_PARTICLE_TYPES {
+            for j in 0..NUM_PARTICLE_TYPES {
+                if i != j{
+                    sum += particle_type_lookup[i].attraction_weights[j];
+                }
             }
         }
     }
-
+    println!("Attraction Weights:");
+    // print attraction weights
+    for i in 0..NUM_PARTICLE_TYPES {
+        print!("Particle Type {}: ", i);
+        for j in 0..NUM_PARTICLE_TYPES {
+            // print!(" {}", particle_type_lookup[i].attraction_weights[j]);
+            let rounded_float = (particle_type_lookup[i].attraction_weights[j] * 1024.0).round() / 1024.0;
+            particle_type_lookup[i].attraction_weights[j] = rounded_float;
+            print!(" {:<6.2}", particle_type_lookup[i].attraction_weights[j]);
+        }
+        println!();
+    }
     let mut particles = vec![];
 
-    for _i in 0..2000 {
+    for _i in 0..1100 {
         particles.push(Particle {
             position: Vector2 {
                 x: rng.random_range(0.0..screen_width()),
@@ -93,7 +149,10 @@ async fn main() {
         });
     }
     let mut buffer: Vec<u8> = vec![0u8; 4 * screen_width() as usize * screen_height() as usize];
+    let mut force_buffer: VecDeque<f32> = VecDeque::with_capacity(1600);
+
     loop {
+        let mut average_force = 0.0;
         let screen_width = screen_width();
         let screen_height = screen_height();
         clear_bin_buffer(&mut buffer, BLACK,screen_width as usize, screen_height as usize);
@@ -124,22 +183,25 @@ async fn main() {
                 if distance_squared == 0.0 {
                     continue;
                 }
-                // if distance_squared > 10000.0 {
-                //     continue;
-                // }
+                if distance_squared > 640000.0 {
+                    continue;
+                }
                 let distance = distance_squared.sqrt();
-                let force_magnitude = (particle_type_lookup[particle.class_id].attraction_weights[other_particle.class_id] / distance_squared) - (particle_type_lookup[particle.class_id].repulsion_weights[other_particle.class_id] / distance_cubed);
+                let push = particle_type_lookup[particle.class_id].repulsion_weights[other_particle.class_id] / distance_cubed;
+                let pull = particle_type_lookup[particle.class_id].attraction_weights[other_particle.class_id] / distance_squared;
+                let force_magnitude = pull - push;
                 total_force.x += force_magnitude * dx / distance;
                 total_force.y += force_magnitude * dy / distance;
             }
+            average_force += total_force.length();
             let particle = &mut particles[i];
             particle.speed.x += total_force.x;
             particle.speed.y += total_force.y;
 
             particle.speed.x *= 0.99;
             particle.speed.y *= 0.99;
-            particle.speed.x = particle.speed.x.clamp(-2.0, 2.0);
-            particle.speed.y = particle.speed.y.clamp(-2.0, 2.0);
+            particle.speed.x = particle.speed.x.clamp(-5.0, 5.0);
+            particle.speed.y = particle.speed.y.clamp(-5.0, 5.0);
             // Update position
             particle.position.x += particle.speed.x;
             particle.position.y += particle.speed.y;
@@ -158,7 +220,19 @@ async fn main() {
             draw_circle(&mut buffer, particle.position.x, particle.position.y, particle_type_lookup[particle.class_id].size, particle_type_lookup[particle.class_id].color, screen_width as usize);
         }
         let texture = Texture2D::from_rgba8(screen_width as u16, screen_height as u16, &buffer);
+        if force_buffer.len() > 1599 {
+            force_buffer.pop_front();
+        }
+        force_buffer.push_back(average_force / particles.len() as f32);
         draw_texture(&texture, 0.0, 0.0, WHITE);
+        let mut a = force_buffer.iter().fold(f32::INFINITY, |a, &b| a.min(b));
+        let mut b = force_buffer.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        for i in 0..199{
+            draw_line(i as f32 *2.0, 400.0, i as f32 *2.0, 400.0 + (reverse_lerp(a,b,force_buffer.get(i * 8).unwrap_or(&0.0)) * -400.0), 1.0, BLUE);
+            draw_line(i as f32 *2.0, 400.0, i as f32 *2.0, 400.0 + (reverse_lerp(a,b,force_buffer.get((i*4) + 800).unwrap_or(&0.0)) * -400.0), 1.0, WHITE);
+            draw_line(i as f32 *2.0, 400.0, i as f32 *2.0, 400.0 + (reverse_lerp(a,b,force_buffer.get((i*2) + 1200).unwrap_or(&0.0)) * -400.0), 1.0, BLUE);
+            draw_line(i as f32 *2.0, 400.0, i as f32 *2.0, 400.0 + (reverse_lerp(a,b,force_buffer.get(i +1400).unwrap_or(&0.0)) * -400.0), 1.0, WHITE);
+        }
         next_frame().await
     }
 }
